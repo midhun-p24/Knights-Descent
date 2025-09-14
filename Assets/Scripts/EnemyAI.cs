@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
@@ -20,6 +20,17 @@ public class EnemyAI : MonoBehaviour
     public int collisionDamage = 15;
     public float collisionCooldown = 1f;
 
+    // --- NEW: scaling clamp to keep things sane at high levels ---
+    [Header("Difficulty Scaling (per level)")]
+    [Tooltip("Minimum seconds between re-pathing after scaling is applied.")]
+    public float minRecalcInterval = 0.40f;
+    [Tooltip("Max multiplier applied to movement speed by difficulty curve.")]
+    public float maxSpeedScale = 1.8f;
+    [Tooltip("Max multiplier applied to detection range by difficulty curve.")]
+    public float maxRangeScale = 2.0f;
+    [Tooltip("Max multiplier applied to collision damage by difficulty curve.")]
+    public float maxDamageScale = 3.0f;
+
     private Animator m_animator;
     private SpriteRenderer m_spriteRenderer;
     private Vector3 lastDirection = Vector3.zero;
@@ -29,6 +40,29 @@ public class EnemyAI : MonoBehaviour
     private int pathIdx;
     private float nextRecalc;
     private Vector3 wanderTarget;
+
+    // --- ROLE COORDINATION ---
+    private EnemyRole role = EnemyRole.Chaser; // default until EnemyManager assigns
+    [Header("Coordination Targets")]
+    [Tooltip("Base radius around the player used for flanking ring.")]
+    public float flankRadius = 1.6f;
+
+    void OnEnable()
+    {
+        if (EnemyManager.Instance) EnemyManager.Instance.Register(this);
+    }
+
+    void OnDisable()
+    {
+        if (EnemyManager.Instance) EnemyManager.Instance.Unregister(this);
+    }
+
+    /// <summary>Called by EnemyManager to change this enemy's role.</summary>
+    public void SetRole(EnemyRole r)
+    {
+        role = r;
+        nextRecalc = 0f; // force a fresh path soon
+    }
 
     void Start()
     {
@@ -41,6 +75,15 @@ public class EnemyAI : MonoBehaviour
             this.enabled = false;
             return;
         }
+
+        // --- NEW: Apply per-level difficulty scaling ONCE when the enemy spawns ---
+        float d = (GameManager.Instance != null) ? GameManager.Instance.Difficulty : 1f;
+        // Map difficulty (1..∞) into 0..1 for smooth lerps up to your chosen caps
+        float t = Mathf.Clamp01((d - 1f) / 4f); // gentle ramp; expand/shrink as you like
+        moveSpeed *= Mathf.Lerp(1f, maxSpeedScale, t);
+        detectionRange *= Mathf.Lerp(1f, maxRangeScale, t);
+        collisionDamage = Mathf.RoundToInt(collisionDamage * Mathf.Lerp(1f, maxDamageScale, t));
+        recalcInterval = Mathf.Max(minRecalcInterval, recalcInterval - 0.1f * (d - 1f));
 
         StartCoroutine(DelayedStart());
     }
@@ -73,8 +116,7 @@ public class EnemyAI : MonoBehaviour
         }
         else
         {
-            // --- THIS IS THE FIX ---
-            // When the player is out of range, clear the old chase path to force wandering.
+            // Force wandering when player is out of range
             path = null;
 
             if (wanderTarget == Vector3.zero || Vector3.Distance(transform.position, wanderTarget) < 0.2f)
@@ -109,7 +151,8 @@ public class EnemyAI : MonoBehaviour
             {
                 Debug.LogWarning("Could not find a valid wander target for " + gameObject.name);
                 return;
-            };
+            }
+            ;
         }
         while (!CanMoveTo(new Vector3(rnd.x, rnd.y, 0)));
 
@@ -118,13 +161,39 @@ public class EnemyAI : MonoBehaviour
 
     void RecalculatePath()
     {
-        Vector2Int start = new Vector2Int(Mathf.RoundToInt(transform.position.x), Mathf.RoundToInt(transform.position.y));
-        Vector3 playerPos = PlayerController.Instance.transform.position;
-        Vector2Int goal = new Vector2Int(Mathf.RoundToInt(playerPos.x), Mathf.RoundToInt(playerPos.y));
+        // Start from current grid cell
+        Vector2Int start = new Vector2Int(
+            Mathf.RoundToInt(transform.position.x),
+            Mathf.RoundToInt(transform.position.y)
+        );
 
-        path = Pathfinding.Dijkstra(DungeonGenerator.grid, start, goal);
+        // Derive a goal around the player based on our assigned role
+        Vector3 p = PlayerController.Instance.transform.position;
+        Vector3 toEnemy = (transform.position - p);
+        if (toEnemy.sqrMagnitude < 0.0001f) toEnemy = Vector3.right; // avoid zero
+        toEnemy.Normalize();
+
+        // Left/right perpendiculars around the player
+        Vector3 left = new Vector3(-toEnemy.y, toEnemy.x, 0f);
+        Vector3 right = new Vector3(toEnemy.y, -toEnemy.x, 0f);
+
+        // Pick a ring position based on role
+        float r = flankRadius;
+        Vector3 goalWorld =
+            role == EnemyRole.Chaser ? p :
+            role == EnemyRole.FlankerLeft ? p + left * r :
+            role == EnemyRole.FlankerRight ? p + right * r :
+            role == EnemyRole.Rear ? p + toEnemy * (r + 0.2f) :
+            /* Blocker */                   p - toEnemy * (r - 0.4f);
+
+        // Convert to grid and pathfind
+        Vector2Int goal = new Vector2Int(Mathf.RoundToInt(goalWorld.x), Mathf.RoundToInt(goalWorld.y));
+
+        // Uses your Dijkstra with 2-tile clearance + diagonal clipping prevention
+        path = Pathfinding.Dijkstra(DungeonGenerator.grid, start, goal); // :contentReference[oaicite:3]{index=3}:contentReference[oaicite:4]{index=4}
         pathIdx = 0;
     }
+
 
     void FollowPath()
     {
@@ -163,12 +232,11 @@ public class EnemyAI : MonoBehaviour
         }
         else
         {
-            // If we are currently following a path (chasing), try to find a new one.
             if (path != null && path.Count > 0)
             {
                 RecalculatePath();
             }
-            else // Otherwise, we are just wandering, so find a new wander spot.
+            else
             {
                 PickWanderTarget();
             }
