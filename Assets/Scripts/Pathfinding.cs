@@ -4,13 +4,10 @@ using UnityEngine;
 
 public static class Pathfinding
 {
-    // A tiny generic min-heap priority queue
     private class PriorityQueue<T>
     {
         List<(T item, int priority)> data = new List<(T, int)>();
-
         public int Count => data.Count;
-
         public void Enqueue(T item, int priority)
         {
             data.Add((item, priority));
@@ -23,7 +20,6 @@ public static class Pathfinding
                 ci = pi;
             }
         }
-
         public T Dequeue()
         {
             int li = data.Count - 1;
@@ -45,7 +41,7 @@ public static class Pathfinding
         }
     }
 
-    // --- MODIFIED Dijkstra Algorithm ---
+    // FEET-ONLY Dijkstra with safe diagonals
     public static List<Vector2Int> Dijkstra(int[,] grid, Vector2Int start, Vector2Int goal)
     {
         int w = grid.GetLength(0), h = grid.GetLength(1);
@@ -56,9 +52,10 @@ public static class Pathfinding
         pq.Enqueue(start, 0);
 
         Vector2Int[] dirs = {
-            new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, 1), new Vector2Int(0, -1),
-            new Vector2Int(1, 1), new Vector2Int(1, -1), new Vector2Int(-1, 1), new Vector2Int(-1, -1)
+            new Vector2Int(1, 0), new Vector2Int(-1, 0),
+            new Vector2Int(0, 1), new Vector2Int(0, -1)
         };
+
 
         while (pq.Count > 0)
         {
@@ -70,26 +67,21 @@ public static class Pathfinding
             {
                 var v = u + d;
 
-                // --- NEW: Check for 2-tile vertical clearance ---
-                // Check if the destination is within map bounds, allowing space for the tile above.
-                if (v.x < 0 || v.x >= w || v.y < 0 || v.y >= h - 1) continue;
+                // In-bounds for FEET cell
+                if (v.x < 0 || v.x >= w || v.y < 0 || v.y >= h) continue;
 
-                // Both the target tile (feet) and the tile above it (head) must be walkable.
-                if (grid[v.x, v.y] != 1 || grid[v.x, v.y + 1] != 1) continue;
+                // FEET ONLY must be walkable at destination
+                if (grid[v.x, v.y] != 1) continue;
 
-                // --- NEW: Prevent clipping on diagonal moves ---
+                // Prevent clipping on diagonals: both side FEET must be clear
                 bool isDiagonal = (d.x != 0 && d.y != 0);
                 if (isDiagonal)
                 {
-                    // To move diagonally, the path must not be blocked by adjacent walls.
-                    // e.g., To move from (x,y) to (x+1, y+1), tiles (x+1, y) and (x, y+1) must be clear.
-                    if (grid[u.x + d.x, u.y] != 1 || grid[u.x, u.y + d.y] != 1)
-                    {
-                        continue;
-                    }
+                    if (grid[u.x + d.x, u.y] != 1) continue;
+                    if (grid[u.x, u.y + d.y] != 1) continue;
                 }
 
-                int cost = dist[u] + (isDiagonal ? 14 : 10); // Standard costs for grid pathfinding
+                int cost = dist[u] + (isDiagonal ? 14 : 10); // standard grid costs
                 if (!dist.ContainsKey(v) || cost < dist[v])
                 {
                     dist[v] = cost;
@@ -99,7 +91,6 @@ public static class Pathfinding
             }
         }
 
-        // build path
         if (!prev.ContainsKey(goal)) return null; // No path found
         var path = new List<Vector2Int>();
         var cur = goal;
